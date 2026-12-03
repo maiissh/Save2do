@@ -1,0 +1,9 @@
+.env
+data/
+*.db
+*.sqlite
+__pycache__/
+.venv/
+.ipynb_checkpoints/
+.vscode/
+.idea/
