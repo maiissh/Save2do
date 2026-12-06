@@ -8,13 +8,6 @@ pip install -r requirements.txt
 cp .env.example .env             # ולהכניס את מפתח ה-API
 ```
 
-## הרצה
-```bash
-python -m src.platforms.youtube "kyoto travel vlog" --category travel --max 20
-python -m src.analysis.cluster --k 3
-python -m src.evaluate --label label_category
-```
-
 ## מבנה
 ```
 src/
