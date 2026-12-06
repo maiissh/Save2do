@@ -1,4 +1,4 @@
-"""Compare clusters to manual labels."""
+# compare the clusters with our manual labels
 import argparse
 
 import pandas as pd

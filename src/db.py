@@ -1,4 +1,4 @@
-"""Unified storage for items from any platform."""
+# one table for items from all platforms (youtube, reddit, ...)
 import sqlite3
 from pathlib import Path
 
@@ -13,7 +13,6 @@ CREATE TABLE IF NOT EXISTS items (
     description   TEXT,
     tags          TEXT,               -- comma separated
     transcript    TEXT,
-    author        TEXT,
     published_at  TEXT,
     duration_sec  INTEGER,
     is_short      INTEGER,
@@ -25,7 +24,7 @@ CREATE TABLE IF NOT EXISTS items (
 """
 
 FIELDS = ["id", "platform", "url", "title", "description", "tags", "transcript",
-          "author", "published_at", "duration_sec", "is_short", "query",
+          "published_at", "duration_sec", "is_short", "query",
           "label_category", "label_subgroup"]
 
 
@@ -36,7 +35,7 @@ def connect():
     return con
 
 
-def save_item(con, item: dict):
+def save_item(con, item):
     row = {f: item.get(f) for f in FIELDS}
     cols = ", ".join(FIELDS)
     marks = ", ".join("?" for _ in FIELDS)
