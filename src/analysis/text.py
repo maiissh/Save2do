@@ -1,4 +1,3 @@
-"""Basic text cleaning."""
 import re
 
 
