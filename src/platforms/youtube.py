@@ -1,4 +1,4 @@
-"""Collect YouTube videos (incl. Shorts) into the unified DB."""
+# collect youtube videos (also shorts) and save them to the db
 import argparse
 import os
 import re
@@ -49,7 +49,6 @@ def collect(query, category=None, max_results=20):
             "description": sn.get("description"),
             "tags": ",".join(sn.get("tags", [])),
             "transcript": get_transcript(v["id"]),
-            "author": sn.get("channelTitle"),
             "published_at": sn.get("publishedAt"),
             "duration_sec": dur,
             "is_short": int(dur is not None and dur <= 180),  # Shorts: up to 3 min
