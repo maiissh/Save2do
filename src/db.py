@@ -1,4 +1,4 @@
-# one table for items from all platforms (youtube, reddit, ...)
+# one table for items from all platforms 
 import sqlite3
 from pathlib import Path
 

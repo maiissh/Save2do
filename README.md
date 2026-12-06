@@ -23,5 +23,4 @@ src/
   analysis/text.py    ניקוי טקסט
   analysis/cluster.py ייצוג ו-clustering
   evaluate.py         מדידה מול התיוג
-data/                 לא עולה ל-GitHub
 ```

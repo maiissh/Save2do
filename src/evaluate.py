@@ -11,7 +11,15 @@ def purity(labels, clusters):
 
 
 def run(path, label_col):
-    df = pd.read_csv(path).dropna(subset=[label_col])
+    df = pd.read_csv(path)
+    if label_col not in df.columns:
+        raise ValueError(f"CSV must contain a '{label_col}' column")
+    if "cluster" not in df.columns:
+        raise ValueError("CSV must contain a 'cluster' column")
+    df = df.dropna(subset=[label_col])
+    df = df.dropna(subset=["cluster"])
+    if df.empty:
+        raise ValueError(f"No rows found with labels in '{label_col}'")
     y, c = df[label_col], df["cluster"]
     print(f"items:  {len(df)}")
     print(f"ARI:    {adjusted_rand_score(y, c):.3f}")

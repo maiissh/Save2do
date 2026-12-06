@@ -1,4 +1,4 @@
-# collect youtube videos (also shorts) and save them to the db
+# collect youtube videos and save them to the db
 import argparse
 import os
 import re
@@ -29,32 +29,42 @@ def get_transcript(video_id):
 
 
 def collect(query, category=None, max_results=20):
-    yt = build("youtube", "v3", developerKey=os.environ["YOUTUBE_API_KEY"])
+    api_key = os.environ.get("YOUTUBE_API_KEY")
+    if not api_key:
+        raise RuntimeError("YOUTUBE_API_KEY is not set")
+    if max_results < 1 or max_results > 50:
+        raise ValueError("max_results must be between 1 and 50")
+
+    yt = build("youtube", "v3", developerKey=api_key)
     res = yt.search().list(q=query, part="id", type="video",
                            maxResults=max_results).execute()
-    ids = [r["id"]["videoId"] for r in res.get("items", [])]
+    ids = [r["id"]["videoId"] for r in res.get("items", [])
+           if r.get("id", {}).get("videoId")]
     if not ids:
         return 0
     details = yt.videos().list(id=",".join(ids),
                                part="snippet,contentDetails").execute()
     con = connect()
-    for v in details["items"]:
-        sn, cd = v["snippet"], v["contentDetails"]
-        dur = iso_duration_to_sec(cd.get("duration"))
-        save_item(con, {
-            "id": f"youtube:{v['id']}",
-            "platform": "youtube",
-            "url": f"https://www.youtube.com/watch?v={v['id']}",
-            "title": sn.get("title"),
-            "description": sn.get("description"),
-            "tags": ",".join(sn.get("tags", [])),
-            "transcript": get_transcript(v["id"]),
-            "published_at": sn.get("publishedAt"),
-            "duration_sec": dur,
-            "is_short": int(dur is not None and dur <= 180),  # Shorts: up to 3 min
-            "query": query,
-            "label_category": category,
-        })
+    try:
+        for v in details["items"]:
+            sn, cd = v["snippet"], v["contentDetails"]
+            dur = iso_duration_to_sec(cd.get("duration"))
+            save_item(con, {
+                "id": f"youtube:{v['id']}",
+                "platform": "youtube",
+                "url": f"https://www.youtube.com/watch?v={v['id']}",
+                "title": sn.get("title"),
+                "description": sn.get("description"),
+                "tags": ",".join(sn.get("tags") or []),
+                "transcript": get_transcript(v["id"]),
+                "published_at": sn.get("publishedAt"),
+                "duration_sec": dur,
+                "is_short": int(dur is not None and dur <= 180),
+                "query": query,
+                "label_category": category,
+            })
+    finally:
+        con.close()
     return len(details["items"])
 
 
