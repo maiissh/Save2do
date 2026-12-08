@@ -6,12 +6,6 @@ python -m venv .venv
 source .venv/bin/activate        # Windows: .venv\Scripts\activate
 pip install -r requirements.txt
 ```
-
-ליצור קובץ `.env` בתיקייה הראשית, עם השורה:
-```
-YOUTUBE_API_KEY=המפתח-שלכם
-```
-
 ## מבנה
 ```
 src/
