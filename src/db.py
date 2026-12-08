@@ -39,6 +39,10 @@ def save_item(con, item):
     row = {f: item.get(f) for f in FIELDS}
     cols = ", ".join(FIELDS)
     marks = ", ".join("?" for _ in FIELDS)
-    con.execute(f"INSERT OR REPLACE INTO items ({cols}) VALUES ({marks})",
+    # if the video is already saved, update its details but keep our labels
+    keep = ("id", "label_category", "label_subgroup")
+    updates = ", ".join(f"{f}=excluded.{f}" for f in FIELDS if f not in keep)
+    con.execute(f"INSERT INTO items ({cols}) VALUES ({marks}) "
+                f"ON CONFLICT(id) DO UPDATE SET {updates}",
                 [row[f] for f in FIELDS])
     con.commit()
