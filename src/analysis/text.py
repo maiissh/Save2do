@@ -9,6 +9,7 @@ def item_text(row):
 
 def clean(t):
     t = re.sub(r"https?://\S+", " ", t)        # links
-    t = re.sub(r"[#@]\w+", " ", t)              # hashtags / mentions
+    t = re.sub(r"@\w+", " ", t)                 # mentions
+    t = t.replace("#", " ")                     # keep the hashtag word (#kyoto -> kyoto)
     t = re.sub(r"\s+", " ", t)
     return t.strip().lower()
