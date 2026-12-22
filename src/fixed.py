@@ -1,72 +1,91 @@
 # a fixed set of videos, so every run is measured on the same data
-import argparse
-import csv
+# sets/videos.txt has only the links. the labels are in sets/answers.csv, used only to score
+import json
 import os
+import re
 from pathlib import Path
 
 from dotenv import load_dotenv
 from googleapiclient.discovery import build
 
 from src.db import connect, save_item
-from src.platforms.youtube import get_transcript, iso_duration_to_sec
+from src.platforms.youtube import YT_CATEGORIES, get_transcripts, iso_duration_to_sec
 
 load_dotenv()
 
-SET_PATH = Path("sets/fixed20.csv")
-COLS = ["id", "title", "label_category", "label_subgroup"]
+SET_PATH = Path("sets/videos.txt")
+# what we already got from youtube and apify, so every video is asked for once.
+# delete this file to get everything again
+CACHE_PATH = Path("data/cache.json")
 
 
-def save_set(path=SET_PATH):
-    # take the videos that are in the db now and write them to the set file
-    con = connect()
-    rows = con.execute("SELECT id, title, label_category, label_subgroup "
-                       "FROM items ORDER BY label_category, label_subgroup").fetchall()
-    con.close()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "w", newline="", encoding="utf-8") as f:
-        w = csv.writer(f)
-        w.writerow(COLS)
-        w.writerows(rows)
-    print(f"saved {len(rows)} videos to {path}")
+def read_links(path):
+    ids = []
+    for line in Path(path).read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        m = re.search(r"(?:v=|youtu\.be/|shorts/)([\w-]{11})", line)
+        if not m:
+            raise ValueError(f"no video id in: {line}")
+        ids.append(m.group(1))
+    return ids
 
 
-def load_set(path=SET_PATH):
-    # read the set file and get the same videos again from youtube
-    with open(path, encoding="utf-8") as f:
-        rows = list(csv.DictReader(f))
-    labels = {r["id"].split(":", 1)[1]: r for r in rows}
-
+def fetch_videos(ids):
+    # details of videos we don't have yet, from youtube
     api_key = os.environ.get("YOUTUBE_API_KEY")
     if not api_key:
         raise RuntimeError("YOUTUBE_API_KEY is not set")
     yt = build("youtube", "v3", developerKey=api_key)
 
-    ids = list(labels)
+    items = {}
+    for i in range(0, len(ids), 50):  # the api takes up to 50 ids at once
+        res = yt.videos().list(id=",".join(ids[i:i + 50]),
+                               part="snippet,contentDetails").execute()
+        for v in res.get("items", []):
+            sn, cd = v["snippet"], v["contentDetails"]
+            dur = iso_duration_to_sec(cd.get("duration"))
+            items[v["id"]] = {
+                "id": f"youtube:{v['id']}",
+                "platform": "youtube",
+                "url": f"https://www.youtube.com/watch?v={v['id']}",
+                "title": sn.get("title"),
+                "description": sn.get("description"),
+                "tags": ",".join(sn.get("tags") or []),
+                "channel": sn.get("channelTitle"),
+                "yt_category": YT_CATEGORIES.get(sn.get("categoryId")),
+                "transcript": None,
+                "published_at": sn.get("publishedAt"),
+                "duration_sec": dur,
+                "is_short": int(dur is not None and dur <= 180),
+                "query": "fixed set",
+            }
+    return items
+
+
+def load_set(path=SET_PATH):
+    # read the links, take what we have from the cache and ask only for the rest
+    ids = read_links(path)
+    cache = json.loads(CACHE_PATH.read_text(encoding="utf-8")) if CACHE_PATH.exists() else {}
+
+    new = [v for v in ids if v not in cache]
+    if new:
+        cache.update(fetch_videos(new))
+    # also retry videos that have no transcript yet (apify does not charge for no captions)
+    no_text = [v for v in ids if v in cache and not cache[v]["transcript"]]
+    if no_text:
+        for vid, text in get_transcripts(no_text).items():
+            cache[vid]["transcript"] = text
+    CACHE_PATH.parent.mkdir(exist_ok=True)
+    CACHE_PATH.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+    print(f"from youtube now: {len(new)} videos, from cache: {len(ids) - len(new)}")
+
     con = connect()
     found = 0
     try:
-        for i in range(0, len(ids), 50):  # the api takes up to 50 ids at once
-            res = yt.videos().list(id=",".join(ids[i:i + 50]),
-                                   part="snippet,contentDetails").execute()
-            for v in res.get("items", []):
-                sn, cd = v["snippet"], v["contentDetails"]
-                dur = iso_duration_to_sec(cd.get("duration"))
-                lab = labels[v["id"]]
-                save_item(con, {
-                    "id": f"youtube:{v['id']}",
-                    "platform": "youtube",
-                    "url": f"https://www.youtube.com/watch?v={v['id']}",
-                    "title": sn.get("title"),
-                    "description": sn.get("description"),
-                    "tags": ",".join(sn.get("tags") or []),
-                    "transcript": get_transcript(v["id"]),
-                    "published_at": sn.get("publishedAt"),
-                    "duration_sec": dur,
-                    "is_short": int(dur is not None and dur <= 180),
-                    "query": "fixed set",
-                    "label_category": lab["label_category"],
-                    "label_subgroup": lab["label_subgroup"],
-                })
+        for vid in ids:
+            if vid in cache:
+                save_item(con, cache[vid])
                 found += 1
     finally:
         con.close()
@@ -76,11 +95,4 @@ def load_set(path=SET_PATH):
 
 
 if __name__ == "__main__":
-    ap = argparse.ArgumentParser()
-    ap.add_argument("action", choices=["save", "load"])
-    ap.add_argument("--file", default=str(SET_PATH))
-    a = ap.parse_args()
-    if a.action == "save":
-        save_set(Path(a.file))
-    else:
-        load_set(Path(a.file))
+    load_set()

@@ -5,11 +5,18 @@ import re
 
 from dotenv import load_dotenv
 from googleapiclient.discovery import build
-from youtube_transcript_api import YouTubeTranscriptApi
 
 from src.db import connect, save_item
 
 load_dotenv()
+
+
+YT_CATEGORIES = {
+    "1": "Film & Animation", "2": "Autos & Vehicles", "10": "Music", "15": "Pets & Animals",
+    "17": "Sports", "19": "Travel & Events", "20": "Gaming", "22": "People & Blogs",
+    "23": "Comedy", "24": "Entertainment", "25": "News & Politics", "26": "Howto & Style",
+    "27": "Education", "28": "Science & Technology", "29": "Nonprofits & Activism",
+}
 
 
 def iso_duration_to_sec(d):
@@ -20,15 +27,31 @@ def iso_duration_to_sec(d):
     return h * 3600 + mi * 60 + s
 
 
-def get_transcript(video_id):
+def get_transcripts(video_ids):
+    # all transcripts in one run of an apify actor. returns {video id: text}.
+    # a video with no captions is just missing from the answer
+    token = os.environ.get("APIFY_TOKEN")
+    if not token:
+        print("APIFY_TOKEN is not set, going on without transcripts")
+        return {}
+    from apify_client import ApifyClient
+    client = ApifyClient(token)
+    urls = [f"https://www.youtube.com/watch?v={v}" for v in video_ids]
     try:
-        parts = YouTubeTranscriptApi().fetch(video_id, languages=["he", "en", "ar"])
-        return " ".join(p.text for p in parts)
-    except Exception:
-        return None  # no captions / blocked
+        run = client.actor("dami_studio/youtube-transcript-bulk-scraper").call(
+            run_input={"videoUrls": urls, "maxItems": len(urls),
+                       "languages": ["en", "he", "ar"], "includeSegments": False},
+            timeout_secs=600, logger=None)
+        rows = client.dataset(run["defaultDatasetId"]).iterate_items()
+        found = {r["videoId"]: r["text"] for r in rows if r.get("ok") and r.get("text")}
+    except Exception as e:
+        print(f"apify failed, going on without transcripts: {str(e)[:120]}")
+        return {}
+    print(f"transcripts: {len(found)} of {len(video_ids)}")
+    return found
 
 
-def collect(query, category=None, max_results=20):
+def collect(query, max_results=20):
     api_key = os.environ.get("YOUTUBE_API_KEY")
     if not api_key:
         raise RuntimeError("YOUTUBE_API_KEY is not set")
@@ -44,6 +67,7 @@ def collect(query, category=None, max_results=20):
         return 0
     details = yt.videos().list(id=",".join(ids),
                                part="snippet,contentDetails").execute()
+    transcripts = get_transcripts([v["id"] for v in details["items"]])
     con = connect()
     try:
         for v in details["items"]:
@@ -56,12 +80,13 @@ def collect(query, category=None, max_results=20):
                 "title": sn.get("title"),
                 "description": sn.get("description"),
                 "tags": ",".join(sn.get("tags") or []),
-                "transcript": get_transcript(v["id"]),
+                "channel": sn.get("channelTitle"),
+                "yt_category": YT_CATEGORIES.get(sn.get("categoryId")),
+                "transcript": transcripts.get(v["id"]),
                 "published_at": sn.get("publishedAt"),
                 "duration_sec": dur,
                 "is_short": int(dur is not None and dur <= 180),
                 "query": query,
-                "label_category": category,
             })
     finally:
         con.close()
@@ -71,7 +96,6 @@ def collect(query, category=None, max_results=20):
 if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("query")
-    ap.add_argument("--category", help="travel / food / beauty (manual label)")
     ap.add_argument("--max", type=int, default=20)
     a = ap.parse_args()
-    print(f"saved {collect(a.query, a.category, a.max)} videos")
+    print(f"saved {collect(a.query, a.max)} videos")

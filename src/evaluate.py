@@ -5,15 +5,21 @@ import pandas as pd
 from sklearn.metrics import adjusted_rand_score, normalized_mutual_info_score
 
 
+ANSWERS = "sets/answers.csv"
+
+
+def load(path, label_col):
+    # the result file has only the clusters. our labels are read here, only to score
+    return pd.read_csv(path).merge(pd.read_csv(ANSWERS), on="id")
+
+
 def purity(labels, clusters):
     ct = pd.crosstab(clusters, labels)
     return ct.max(axis=1).sum() / ct.values.sum()
 
 
 def run(path, label_col):
-    df = pd.read_csv(path)
-    if label_col not in df.columns:
-        raise ValueError(f"CSV must contain a '{label_col}' column")
+    df = load(path, label_col)
     if "cluster" not in df.columns:
         raise ValueError("CSV must contain a 'cluster' column")
     df = df.dropna(subset=[label_col])
