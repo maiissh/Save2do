@@ -4,7 +4,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from sklearn.cluster import KMeans
+from sklearn.cluster import AgglomerativeClustering, KMeans
 
 from src.analysis.text import chunks, item_text
 from src.db import connect
@@ -13,21 +13,38 @@ from src.db import connect
 # chunks - reads the whole transcript in pieces, not only its start
 # meta  - adds the channel name and youtube's category to the text
 # drop  - removes generic words (vlog, subscribe...)
-FEATURES = {"e5", "chunks", "meta", "drop"}
+# large, bge, mpnet - other embedding models (instead of minilm / e5)
+# agglo - groups the videos with a hierarchical method instead of kmeans
+FEATURES = {"e5", "chunks", "meta", "drop", "large", "bge", "mpnet", "agglo"}
+
+# model name and the prefix the model wants before every text
+MODELS = {
+    "bge": ("BAAI/bge-m3", ""),
+    "large": ("intfloat/multilingual-e5-large", "passage: "),
+    "mpnet": ("sentence-transformers/paraphrase-multilingual-mpnet-base-v2", ""),
+}
 
 # the only columns the algorithm sees. the labels are used only to score the result
 TEXT_COLS = ["title", "description", "tags", "channel", "yt_category", "transcript"]
 
 
-def embed(pieces, e5=False):
+def pick_model(features):
+    for f in ("bge", "large", "mpnet"):
+        if f in features:
+            return MODELS[f]
+    if "e5" in features:
+        return "intfloat/multilingual-e5-base", "passage: "
+    return "paraphrase-multilingual-MiniLM-L12-v2", ""
+
+
+def embed(pieces, model_name, prefix=""):
     # pieces: for every item a list of texts. the item vector is their average
     from sentence_transformers import SentenceTransformer
-    model = SentenceTransformer("intfloat/multilingual-e5-base" if e5
-                                else "paraphrase-multilingual-MiniLM-L12-v2")
+    model = SentenceTransformer(model_name)
+    model.max_seq_length = min(model.max_seq_length or 512, 512)   # keeps the big models fast
     flat = [t for p in pieces for t in p]
     owner = np.repeat(np.arange(len(pieces)), [len(p) for p in pieces])
-    if e5:
-        flat = ["passage: " + t for t in flat]
+    flat = [prefix + t for t in flat]
     V = model.encode(flat, normalize_embeddings=True)
     X = np.array([V[owner == i].mean(axis=0) for i in range(len(pieces))])
     return X / np.linalg.norm(X, axis=1, keepdims=True)
@@ -48,11 +65,11 @@ def represent(rows, method, features):
     else:
         pieces = [[t] for t in texts]
     if method == "embed":
-        return embed(pieces, "e5" in features)
+        return embed(pieces, *pick_model(features))
     if method == "tfidf":
         return tfidf(texts)
     if method == "hybrid":
-        return np.hstack([embed(pieces, "e5" in features), tfidf(texts)])
+        return np.hstack([embed(pieces, *pick_model(features)), tfidf(texts)])
     raise ValueError("method must be embed, tfidf or hybrid")
 
 
@@ -60,7 +77,14 @@ def represent(rows, method, features):
 MIN_SILHOUETTE = 0.1
 
 
-def best_k(X, biggest=5):
+def fit(X, k, features=()):
+    if "agglo" in features:
+        return AgglomerativeClustering(n_clusters=k, metric="cosine",
+                                       linkage="average").fit_predict(X)
+    return KMeans(n_clusters=k, n_init=10, random_state=0).fit_predict(X)
+
+
+def best_k(X, biggest=5, features=()):
     # no k given: try 2..biggest groups and keep the one whose groups are the cleanest.
     # if even the best one is not clean enough, do not split (1 group)
     from sklearn.metrics import silhouette_score
@@ -68,7 +92,7 @@ def best_k(X, biggest=5):
         return 1
     best, best_score = 1, MIN_SILHOUETTE
     for k in range(2, min(biggest, len(X) - 1) + 1):
-        labels = KMeans(n_clusters=k, n_init=10, random_state=0).fit_predict(X)
+        labels = fit(X, k, features)
         score = silhouette_score(X, labels)
         if score > best_score:
             best, best_score = k, score
@@ -100,9 +124,9 @@ def run(k=3, method="embed", features=(), ids=None, out="data/clusters_all.csv")
 
     X = represent(df[TEXT_COLS].to_dict("records"), method, features)
     if k is None:
-        k = best_k(X)
+        k = best_k(X, features=features)
         print(f"found {k} groups")
-    df["cluster"] = KMeans(n_clusters=k, n_init=10, random_state=0).fit_predict(X)
+    df["cluster"] = fit(X, k, features)
     Path(out).parent.mkdir(parents=True, exist_ok=True)
     df[["id", "title", "cluster"]].to_csv(out, index=False)
     print(f"wrote {out}")
@@ -117,6 +141,6 @@ if __name__ == "__main__":
     ap = argparse.ArgumentParser()
     ap.add_argument("--k", type=int, default=3)
     ap.add_argument("--method", default="embed", choices=["embed", "tfidf", "hybrid"])
-    ap.add_argument("--features", default="", help="comma separated: e5,chunks,meta,drop")
+    ap.add_argument("--features", default="", help="comma separated: e5,chunks,meta,drop,large,bge,mpnet,agglo")
     a = ap.parse_args()
     run(a.k, a.method, parse_features(a.features))

@@ -22,9 +22,10 @@ def clear(db=True):
         DB_PATH.unlink()
 
 
-def two_steps(tag, runner, n_groups):
-    # runner(k, ids, out) writes a result file and returns its path
-    first = runner(n_groups, None, f"data/{tag}_all.csv")
+def two_steps(tag, runner, n_groups, features1, features2):
+    # runner(k, ids, out, features) writes a result file and returns its path.
+    # every step can have its own features
+    first = runner(n_groups, None, f"data/{tag}_all.csv", features1)
     groups = pd.read_csv(first)
     parts = []
     for g in sorted(groups.cluster.unique()):
@@ -32,7 +33,7 @@ def two_steps(tag, runner, n_groups):
         if len(ids) < 2:
             part = pd.DataFrame({"id": ids, "cluster": 0})
         else:
-            path = runner(None, ids, f"data/{tag}_in{g}.csv")
+            path = runner(None, ids, f"data/{tag}_in{g}.csv", features2)
             part = pd.read_csv(path)[["id", "cluster"]]
         part["cluster"] = f"{g}-" + part.cluster.astype(str)
         parts.append(part)
@@ -41,39 +42,58 @@ def two_steps(tag, runner, n_groups):
     return first, second
 
 
-def describe(df, group, label):
-    # for every group: how many videos, and what they really are (our labels, only to read it)
-    right = 0
+def table(headers, rows):
+    # a plain text table, columns lined up
+    rows = [[str(c) for c in r] for r in rows]
+    w = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
+    line = lambda r: "| " + " | ".join(c.ljust(w[i]) for i, c in enumerate(r)) + " |"
+    print(line(headers))
+    print("|" + "|".join("-" * (n + 2) for n in w) + "|")
+    for r in rows:
+        print(line(r))
+
+
+def group_rows(df, group, label, prefix=()):
+    # a row per group: how many videos, what they really are (our labels, only to read it), how many right
+    rows, right = [], 0
     for g in sorted(df[group].unique(), key=str):
         part = df[df[group] == g]
         counts = part[label].value_counts()
         right += counts.iloc[0]
         what = ", ".join(f"{n} {name}" for name, n in counts.items())
-        print(f"   group {g}: {len(part)} videos -> {what}   (right: {counts.iloc[0]} of {len(part)})")
-    return right
+        rows.append([*prefix, g, len(part), what, f"{counts.iloc[0]} of {len(part)}"])
+    return rows, right
 
 
 def summary(tag, first, second):
     one = load(first, "label_category")
+    rows, right1 = group_rows(one, "cluster", "label_category")
+    rows.append(["total", len(one), "", f"{right1} of {len(one)} ({right1 / len(one):.0%})"])
     print(f"\n=== {tag}: step 1, the big categories ===")
-    right = describe(one, "cluster", "label_category")
-    s = scores(first, "label_category")
-    print(f"accuracy: {right} of {len(one)} = {right / len(one):.0%}   ARI {s['ARI']:.2f}   NMI {s['NMI']:.2f}")
+    table(["group", "videos", "what is inside", "right"], rows)
 
     two = load(second, "label_subgroup")
     two["parent"] = two.cluster.astype(str).str.split("-").str[0]
-    print(f"\n=== {tag}: step 2, subgroups inside each group ===")
+    rows, right2 = [], 0
     for g in sorted(two.parent.unique()):
         part = two[two.parent == g]
         top = part.label_category.value_counts().index[0]
-        print(f" inside group {g} (mostly {top}, {len(part)} videos):")
-        describe(part, "cluster", "label_subgroup")
-    s = scores(second, "label_subgroup")
-    right = sum(two[two.cluster == c].label_subgroup.value_counts().iloc[0] for c in two.cluster.unique())
-    print(f"accuracy: {right} of {len(two)} = {right / len(two):.0%}   ARI {s['ARI']:.2f}   NMI {s['NMI']:.2f}")
+        r, right = group_rows(part, "cluster", "label_subgroup", prefix=(f"{g} (mostly {top})",))
+        rows += r
+        right2 += right
+    rows.append(["total", "", len(two), "", f"{right2} of {len(two)} ({right2 / len(two):.0%})"])
+    print(f"\n=== {tag}: step 2, subgroups inside each group ===")
+    table(["step 1 group", "subgroup", "videos", "what is inside", "right"], rows)
+
+    s1, s2 = scores(first, "label_category"), scores(second, "label_subgroup")
+    print(f"\n=== {tag}: scores ===")
+    table(["step", "accuracy", "ARI", "NMI"],
+          [["1 categories", f"{right1 / len(one):.0%}", f"{s1['ARI']:.2f}", f"{s1['NMI']:.2f}"],
+           ["2 subgroups", f"{right2 / len(two):.0%}", f"{s2['ARI']:.2f}", f"{s2['NMI']:.2f}"]])
 
 
-def main(set_file, use_gemini=False, method="embed", offline=False, features=()):
+def main(set_file, use_gemini=False, method="embed", offline=False, features=(),
+         features1=None, features2=None):
     if not offline and not Path(set_file).exists():
         # check before reset, so we don't delete the db for nothing
         raise SystemExit(f"{set_file} not found")
@@ -85,15 +105,24 @@ def main(set_file, use_gemini=False, method="embed", offline=False, features=())
     # the only thing we tell the algorithm: how many groups in step 1
     n_cat = pd.read_csv(ANSWERS).label_category.nunique()
 
-    methods = [("ours", lambda k, ids, out: cluster(k, method, features, ids, out))]
+    # --features1 is for step 1, --features2 for step 2, --features for both
+    # nothing given: the best we found. meta for step 1, agglo for step 2
+    f1 = features if features1 is None else features1
+    f2 = features if features2 is None else features2
+    if not features:
+        f1 = ["meta"] if features1 is None else features1
+        f2 = ["agglo"] if features2 is None else features2
+    print(f"step 1 features: {','.join(f1) or '-'}   step 2 features: {','.join(f2) or '-'}")
+
+    methods = [("ours", lambda k, ids, out, f: cluster(k, method, f, ids, out))]
     if use_gemini:
-        methods.append(("gemini", lambda k, ids, out: gemini(k, features, ids, out)))
+        methods.append(("gemini", lambda k, ids, out, f: gemini(k, f, ids, out)))
 
     table = []
     for tag, runner in methods:
         print(f"\n######## {tag} ########")
         try:
-            first, second = two_steps(tag, runner, n_cat)
+            first, second = two_steps(tag, runner, n_cat, f1, f2)
         except Exception as e:
             if tag == "ours":
                 raise
@@ -120,6 +149,10 @@ if __name__ == "__main__":
     ap.add_argument("--method", default="embed", choices=["embed", "tfidf", "hybrid"])
     ap.add_argument("--offline", action="store_true",
                     help="use the db as it is, no youtube")
-    ap.add_argument("--features", default="", help="comma separated: e5,chunks,meta,drop")
+    ap.add_argument("--features", default="", help="comma separated: e5,chunks,meta,drop,large,bge,mpnet,agglo")
+    ap.add_argument("--features1", help="features for step 1 only")
+    ap.add_argument("--features2", help="features for step 2 only")
     a = ap.parse_args()
-    main(a.file, a.gemini, a.method, a.offline, parse_features(a.features))
+    main(a.file, a.gemini, a.method, a.offline, parse_features(a.features),
+         None if a.features1 is None else parse_features(a.features1),
+         None if a.features2 is None else parse_features(a.features2))

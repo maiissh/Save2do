@@ -9,7 +9,7 @@ from dotenv import load_dotenv
 from googleapiclient.discovery import build
 
 from src.db import connect, save_item
-from src.platforms.youtube import YT_CATEGORIES, get_transcripts, iso_duration_to_sec
+from src.platforms.youtube import YT_CATEGORIES, gemini_transcript, get_transcripts, iso_duration_to_sec
 
 load_dotenv()
 
@@ -94,5 +94,31 @@ def load_set(path=SET_PATH):
     return found
 
 
+def fill_with_gemini(path=SET_PATH):
+    # only for videos that still have no transcript. saved after every video
+    ids = read_links(path)
+    cache = json.loads(CACHE_PATH.read_text(encoding="utf-8")) if CACHE_PATH.exists() else {}
+    todo = [v for v in ids if v in cache and not cache[v]["transcript"]]
+    print(f"{len(todo)} videos without a transcript")
+    for n, vid in enumerate(todo, 1):
+        try:
+            text = gemini_transcript(vid)
+        except Exception as e:
+            print(f"{n}/{len(todo)} {vid}: failed, {str(e)[:100]}")
+            continue
+        cache[vid]["transcript"] = text
+        cache[vid]["transcript_by"] = "gemini"
+        CACHE_PATH.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+        print(f"{n}/{len(todo)} {vid}: {len(text or '')} characters")
+
+
 if __name__ == "__main__":
-    load_set()
+    import argparse
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--gemini-transcripts", action="store_true",
+                    help="write the missing transcripts with gemini, from the video links")
+    a = ap.parse_args()
+    if a.gemini_transcripts:
+        fill_with_gemini()
+    else:
+        load_set()

@@ -36,17 +36,21 @@ def get_transcripts(video_ids):
         return {}
     from apify_client import ApifyClient
     client = ApifyClient(token)
-    urls = [f"https://www.youtube.com/watch?v={v}" for v in video_ids]
-    try:
-        run = client.actor("dami_studio/youtube-transcript-bulk-scraper").call(
-            run_input={"videoUrls": urls, "maxItems": len(urls),
-                       "languages": ["en", "he", "ar"], "includeSegments": False},
-            timeout_secs=600, logger=None)
-        rows = client.dataset(run["defaultDatasetId"]).iterate_items()
-        found = {r["videoId"]: r["text"] for r in rows if r.get("ok") and r.get("text")}
-    except Exception as e:
-        print(f"apify failed, going on without transcripts: {str(e)[:120]}")
-        return {}
+    found = {}
+    for attempt in range(3):   # youtube sometimes refuses a run, so ask again for what is missing
+        missing = [v for v in video_ids if v not in found]
+        if not missing:
+            break
+        urls = [f"https://www.youtube.com/watch?v={v}" for v in missing]
+        try:
+            run = client.actor("dami_studio/youtube-transcript-bulk-scraper").call(
+                run_input={"videoUrls": urls, "maxItems": len(urls),
+                           "languages": ["en", "he", "ar"], "includeSegments": False},
+                timeout_secs=600, logger=None)
+            rows = client.dataset(run["defaultDatasetId"]).iterate_items()
+            found.update({r["videoId"]: r["text"] for r in rows if r.get("ok") and r.get("text")})
+        except Exception as e:
+            print(f"apify failed: {str(e)[:120]}")
     print(f"transcripts: {len(found)} of {len(video_ids)}")
     return found
 
@@ -99,3 +103,23 @@ if __name__ == "__main__":
     ap.add_argument("--max", type=int, default=20)
     a = ap.parse_args()
     print(f"saved {collect(a.query, a.max)} videos")
+
+
+def gemini_transcript(video_id):
+    # gemini watches the public video from its link and writes what is said.
+    # only the transcript, no summary and no topic, so nothing of its own judgement gets into our text
+    from google import genai
+    from google.genai import types
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        raise RuntimeError("GEMINI_API_KEY is not set")
+    client = genai.Client(api_key=api_key)
+    res = client.models.generate_content(
+        model=os.environ.get("GEMINI_MODEL", "gemini-3.8-flash"),
+        contents=types.Content(parts=[
+            types.Part(file_data=types.FileData(file_uri=f"https://www.youtube.com/watch?v={video_id}")),
+            types.Part(text="Write only the words that are said in this video, in the language "
+                            "they are said. No summary, no title, no comments."),
+        ]))
+    return (res.text or "").strip() or None
+
