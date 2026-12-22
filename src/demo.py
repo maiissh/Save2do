@@ -11,7 +11,7 @@ from src.db import DB_PATH
 from src.fixed import SET_PATH, load_set
 from src.analysis.cluster import parse_features, run as cluster
 from src.evaluate import ANSWERS, load
-from src.llm_baseline import run as gemini, scores
+from src.llm_baseline import ask_apify, run as gemini, scores
 
 
 def clear(db=True):
@@ -93,7 +93,7 @@ def summary(tag, first, second):
 
 
 def main(set_file, use_gemini=False, method="embed", offline=False, features=(),
-         features1=None, features2=None):
+         features1=None, features2=None, use_apify=False):
     if not offline and not Path(set_file).exists():
         # check before reset, so we don't delete the db for nothing
         raise SystemExit(f"{set_file} not found")
@@ -117,6 +117,8 @@ def main(set_file, use_gemini=False, method="embed", offline=False, features=(),
     methods = [("ours", lambda k, ids, out, f: cluster(k, method, f, ids, out))]
     if use_gemini:
         methods.append(("gemini", lambda k, ids, out, f: gemini(k, f, ids, out)))
+    if use_apify:
+        methods.append(("gemini_apify", lambda k, ids, out, f: gemini(k, f, ids, out, ask_apify)))
 
     table = []
     for tag, runner in methods:
@@ -126,18 +128,18 @@ def main(set_file, use_gemini=False, method="embed", offline=False, features=(),
         except Exception as e:
             if tag == "ours":
                 raise
-            print(f"gemini failed, going on without it: {str(e)[:100]}")
+            print(f"{tag} failed, going on without it: {str(e)[:300]}")
             continue
         summary(tag, first, second)
         table.append((tag, scores(first, "label_category"), scores(second, "label_subgroup")))
 
     if len(table) > 1:
         print("\n== ours vs gemini ==")
-        print(f"{'test':<14}{'':8}{'purity':>8}{'ARI':>8}{'NMI':>8}")
+        print(f"{'test':<14}{'':14}{'purity':>8}{'ARI':>8}{'NMI':>8}")
         for i, name in enumerate(("categories", "subgroups")):
             for tag, *res in table:
                 s = res[i]
-                print(f"{name:<14}{tag:<8}{s['purity']:>8.3f}{s['ARI']:>8.3f}{s['NMI']:>8.3f}")
+                print(f"{name:<14}{tag:<14}{s['purity']:>8.3f}{s['ARI']:>8.3f}{s['NMI']:>8.3f}")
                 name = ""
 
 
@@ -146,6 +148,8 @@ if __name__ == "__main__":
     ap.add_argument("--file", default=str(SET_PATH), help="fixed set file")
     ap.add_argument("--gemini", action="store_true",
                     help="also run gemini on the same videos and compare")
+    ap.add_argument("--gemini-apify", action="store_true",
+                    help="like --gemini, but through apify (uses apify credit)")
     ap.add_argument("--method", default="embed", choices=["embed", "tfidf", "hybrid"])
     ap.add_argument("--offline", action="store_true",
                     help="use the db as it is, no youtube")
@@ -155,4 +159,5 @@ if __name__ == "__main__":
     a = ap.parse_args()
     main(a.file, a.gemini, a.method, a.offline, parse_features(a.features),
          None if a.features1 is None else parse_features(a.features1),
-         None if a.features2 is None else parse_features(a.features2))
+         None if a.features2 is None else parse_features(a.features2),
+         a.gemini_apify)
