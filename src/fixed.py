@@ -14,7 +14,7 @@ from src.platforms.youtube import YT_CATEGORIES, get_transcripts, iso_duration_t
 load_dotenv()
 
 SET_PATH = Path("sets/videos.txt")
-# what we already got from youtube and apify, so every video is asked for once.
+# what we already got from youtube, so every video is asked for once.
 # delete this file to get everything again
 CACHE_PATH = Path("data/cache.json")
 
@@ -63,6 +63,11 @@ def fetch_videos(ids):
     return items
 
 
+def save_cache(cache):
+    CACHE_PATH.parent.mkdir(exist_ok=True)
+    CACHE_PATH.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+
+
 def load_set(path=SET_PATH):
     # read the links, take what we have from the cache and ask only for the rest
     ids = read_links(path)
@@ -71,13 +76,17 @@ def load_set(path=SET_PATH):
     new = [v for v in ids if v not in cache]
     if new:
         cache.update(fetch_videos(new))
-    # also retry videos that have no transcript yet (apify does not charge for no captions)
+        save_cache(cache)
+    # also retry videos that have no transcript yet
     no_text = [v for v in ids if v in cache and not cache[v]["transcript"]]
     if no_text:
-        for vid, text in get_transcripts(no_text).items():
+        def keep(vid, text):
+            # save after every video, so nothing is asked for twice if we stop in the middle
             cache[vid]["transcript"] = text
-    CACHE_PATH.parent.mkdir(exist_ok=True)
-    CACHE_PATH.write_text(json.dumps(cache, ensure_ascii=False), encoding="utf-8")
+            save_cache(cache)
+        get_transcripts(no_text, keep)
+    have = sum(1 for v in ids if v in cache and cache[v]["transcript"])
+    print(f"videos with a transcript: {have} of {len(ids)}")
     print(f"from youtube now: {len(new)} videos, from cache: {len(ids) - len(new)}")
 
     con = connect()

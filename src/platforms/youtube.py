@@ -2,6 +2,7 @@
 import argparse
 import os
 import re
+import time
 
 from dotenv import load_dotenv
 from googleapiclient.discovery import build
@@ -27,26 +28,45 @@ def iso_duration_to_sec(d):
     return h * 3600 + mi * 60 + s
 
 
-def get_transcripts(video_ids):
-    # all transcripts in one run of an apify actor. returns {video id: text}.
-    # a video with no captions is just missing from the answer
-    token = os.environ.get("APIFY_TOKEN")
-    if not token:
-        print("APIFY_TOKEN is not set, going on without transcripts")
-        return {}
-    from apify_client import ApifyClient
-    client = ApifyClient(token)
-    urls = [f"https://www.youtube.com/watch?v={v}" for v in video_ids]
-    try:
-        run = client.actor("dami_studio/youtube-transcript-bulk-scraper").call(
-            run_input={"videoUrls": urls, "maxItems": len(urls),
-                       "languages": ["en", "he", "ar"], "includeSegments": False},
-            timeout_secs=600, logger=None)
-        rows = client.dataset(run["defaultDatasetId"]).iterate_items()
-        found = {r["videoId"]: r["text"] for r in rows if r.get("ok") and r.get("text")}
-    except Exception as e:
-        print(f"apify failed, going on without transcripts: {str(e)[:120]}")
-        return {}
+# the transcript language: the first one of these that the video has
+LANGUAGES = ["en", "en-US", "en-GB", "he", "iw", "ar"]
+PAUSE_SEC = 20  # wait between videos, so youtube does not block us
+
+
+def get_transcripts(video_ids, on_text=None):
+    # transcripts straight from youtube, one video at a time. returns {video id: text}.
+    # a video with no transcript is just missing from the answer.
+    # on_text(video id, text) is called after every video, so it can be saved right away
+    from youtube_transcript_api import (IpBlocked, NoTranscriptFound, RequestBlocked,
+                                        TranscriptsDisabled, YouTubeTranscriptApi)
+    api = YouTubeTranscriptApi()
+    found = {}
+    for n, vid in enumerate(video_ids, 1):
+        if n > 1:
+            time.sleep(PAUSE_SEC)
+        where = f"[{n}/{len(video_ids)}] {vid}:"
+        try:
+            track = api.list(vid).find_transcript(LANGUAGES)
+            text = " ".join(part.text for part in track.fetch())
+        except (RequestBlocked, IpBlocked):
+            print(f"{where} BLOCKED by youtube. stopping here, try again later", flush=True)
+            break
+        except TranscriptsDisabled:
+            print(f"{where} no captions", flush=True)
+            continue
+        except NoTranscriptFound:
+            print(f"{where} no captions in {', '.join(LANGUAGES)}", flush=True)
+            continue
+        except Exception as e:
+            print(f"{where} failed ({type(e).__name__})", flush=True)
+            continue
+        if not text.strip():
+            print(f"{where} the transcript is empty", flush=True)
+            continue
+        found[vid] = text
+        if on_text:
+            on_text(vid, text)
+        print(f"{where} ok, {track.language_code}, {len(text)} characters", flush=True)
     print(f"transcripts: {len(found)} of {len(video_ids)}")
     return found
 

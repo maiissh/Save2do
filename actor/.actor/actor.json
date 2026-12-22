@@ -1,0 +1,7 @@
+{
+  "actorSpecification": 1,
+  "name": "save2do-gemini",
+  "title": "Save2do Gemini",
+  "version": "0.1",
+  "dockerfile": "./Dockerfile"
+}
